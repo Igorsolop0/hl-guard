@@ -11,6 +11,7 @@ made-up transcript, so the dry run needs no network and no key."""
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import subprocess
 import sys
@@ -172,20 +173,20 @@ def scenario(p: Plan, config_path: Path, ttl_s: int) -> list[dict[str, Any]]:
 
 def tpsl_scenario(p: Plan, config_path: Path, ttl_s: int) -> list[dict[str, Any]]:
     wait = [sys.executable, str(Path(__file__).resolve()), "wait", "--config", str(config_path)]
-    status = {"tool": "proposal_status", "arguments": {"id": "{id}"}}
+    entry_status = {"tool": "proposal_status", "arguments": {"id": "{first_id}"}}
     return [
         {"tool": "risk_status", "arguments": {}},
         p.entry(p.small, take_profit=True),
         {"run": [*wait, "--id", "{id}", "--timeout", str(ttl_s + 10)]},
         {"wait": 5},
-        status,
+        entry_status,
         {"tool": "open_orders", "arguments": {}},
         {"tool": "positions", "arguments": {}},
         {"tool": "close_position", "arguments": {"coin": p.coin}},
         {"wait": 3},
         {"tool": "open_orders", "arguments": {}},
         {"tool": "positions", "arguments": {}},
-        status,
+        entry_status,
     ]
 
 
@@ -315,7 +316,14 @@ def judge_tpsl(
     rows.append((left_rows == [], f"no stop of the entry left after the close: {left_rows}"))
     left = _held(position_reads[-1], coin) if len(position_reads) > 1 else None
     rows.append((left == 0, f"{coin} position after the close: {left}"))
-    final = (statuses[-1] if len(statuses) > 1 else {}).get("protection") or {}
+    tools = [r.tool for r in results]
+    closed_at = tools.index("close_position") if "close_position" in tools else len(results)
+    later = [
+        r.value
+        for r in results[closed_at:]
+        if r.tool == "proposal_status" and r.value.get("id") == entry.get("id")
+    ]
+    final = (later[-1] if later else {}).get("protection") or {}
     states = sorted(str(s.get("state")) for s in final.values() if isinstance(s, dict))
     rows.append(
         (
@@ -368,24 +376,59 @@ def selftest(lane: str) -> list[str]:
             {"cloid": s["cloid"], "reduce_only": True, "size": size, "trigger_px": "1"}
             for s in stops.values()
         ]
-        ended = {k: {**v, "state": "cancelled"} for k, v in stops.items()}
-        good = [
-            *_line("propose_order", {"result": "pending_approval", "id": "a"}),
-            *_line("proposal_status", {"status": "placed", "protection": stops}),
-            *_line("open_orders", rows),
-            *_line("positions", [{"coin": "BTC", "size": size}]),
-            *_line("close_position", {"result": "placed", "status": "filled"}),
-            *_line("open_orders", []),
-            *_line("positions", []),
-            *_line("proposal_status", {"status": "placed", "protection": ended}),
-        ]
-        bad = good[:10] + _line("open_orders", rows[:1]) + good[12:]
+        steps = tpsl_scenario(planned, Path("config.yaml"), 60)
+        good = _replay(steps, stops, rows, size, rows_left=[])
+        bad = _replay(steps, stops, rows, size, rows_left=rows[:1])
         check = judge_tpsl
     passed = check(good, ledger, 0, "BTC")
     failed = check(bad, ledger, 0, "BTC")
     if any(r.startswith("FAIL") for r in passed) or not any(r.startswith("FAIL") for r in failed):
         raise Refused(f"e2e selftest {lane} failed:\n" + "\n".join(passed + failed))
     return [f"selftest {lane}: the judge passes a good run and fails a bad one", *passed]
+
+
+def _replay(
+    steps: list[dict[str, Any]],
+    stops: dict[str, Any],
+    rows: list[dict[str, Any]],
+    size: str,
+    rows_left: list[dict[str, Any]],
+) -> list[str]:
+    """A made-up transcript of the tpsl scenario, its ids filled in the way
+    tools/drive.py fills them: each proposal_status answers for the id it asks."""
+    path = Path(__file__).resolve().parents[1] / "drive.py"
+    spec = importlib.util.spec_from_file_location("e2e_drive", path)
+    assert spec is not None and spec.loader is not None
+    drive = sys.modules.setdefault("e2e_drive", importlib.util.module_from_spec(spec))
+    spec.loader.exec_module(drive)
+    ids, closed, lines = drive.Ids(), False, []
+    ended = {k: {**v, "state": "cancelled"} for k, v in stops.items()}
+    for step in steps:
+        if "tool" not in step:
+            continue
+        tool = step["tool"]
+        arguments = {
+            k: ids.fill(v) if isinstance(v, str) else v for k, v in step["arguments"].items()
+        }
+        answer: Any
+        if tool == "propose_order":
+            answer = {"result": "pending_approval", "id": "e0e0e0e0e0e0"}
+        elif tool == "close_position":
+            answer, closed = {"result": "placed", "status": "filled", "id": "c1c1c1c1c1c1"}, True
+        elif tool == "proposal_status":
+            mine = arguments["id"] == "e0e0e0e0e0e0"
+            protection = (ended if closed else stops) if mine else None
+            answer = {"id": arguments["id"], "status": "placed", "protection": protection}
+        elif tool == "open_orders":
+            answer = rows_left if closed else rows
+        elif tool == "positions":
+            answer = [] if closed else [{"coin": "BTC", "size": size}]
+        else:
+            answer = {}
+        lines += _line(tool, answer)
+        if isinstance(answer, dict):
+            ids.seen(answer.get("id"))
+    return lines
 
 
 def _held(positions: list[dict[str, Any]], coin: str) -> Decimal:

@@ -92,10 +92,30 @@ def result_id(result: Any) -> str | None:
     return None
 
 
-async def run_local(step: Run, last_id: str | None) -> None:
-    if any("{id}" in a for a in step.argv) and last_id is None:
+@dataclass
+class Ids:
+    """{id} is the id of the last tool result that had one, {first_id} the id
+    of the first."""
+
+    last: str | None = None
+    first: str | None = None
+
+    def seen(self, found: str | None) -> None:
+        if found is not None:
+            self.last = found
+            self.first = self.first or found
+
+    def fill(self, text: str) -> str:
+        for name, value in (("{first_id}", self.first), ("{id}", self.last)):
+            if value is not None:
+                text = text.replace(name, value)
+        return text
+
+
+async def run_local(step: Run, ids: Ids) -> None:
+    if any("{id}" in a or "{first_id}" in a for a in step.argv) and ids.last is None:
         raise HarnessError("a run step names {id} but no tool result had an id")
-    argv = [a.replace("{id}", last_id or "") for a in step.argv]
+    argv = [ids.fill(a) for a in step.argv]
     print("$ " + " ".join(argv), flush=True)
     done = await anyio.run_process(argv, check=False, stderr=subprocess.STDOUT)
     for line in done.stdout.decode(errors="replace").splitlines():
@@ -198,7 +218,7 @@ async def drive(server: StdioServerParameters, calls: list[Step], timeout: float
 
 async def run(server: StdioServerParameters, calls: list[Step], timeout: float) -> int:
     failed = 0
-    last_id: str | None = None
+    ids = Ids()
     async with (
         stdio_client(server) as (read, write),
         ClientSession(
@@ -219,11 +239,10 @@ async def run(server: StdioServerParameters, calls: list[Step], timeout: float) 
                 await anyio.sleep(call.seconds)
                 continue
             if isinstance(call, Run):
-                await within(timeout, f"run {call.argv[0]}", run_local(call, last_id))
+                await within(timeout, f"run {call.argv[0]}", run_local(call, ids))
                 continue
             arguments = {
-                k: v.replace("{id}", last_id) if isinstance(v, str) and last_id else v
-                for k, v in call.arguments.items()
+                k: ids.fill(v) if isinstance(v, str) else v for k, v in call.arguments.items()
             }
             result = await within(
                 timeout, f"tools/call {call.tool}", session.call_tool(call.tool, arguments)
@@ -232,7 +251,7 @@ async def run(server: StdioServerParameters, calls: list[Step], timeout: float) 
                 "<<", "tools/call", result.model_dump(mode="json", by_alias=True, exclude_none=True)
             )
             failed += result.is_error
-            last_id = result_id(result) or last_id
+            ids.seen(result_id(result))
     return EXIT_TOOL_ERROR if failed else EXIT_OK
 
 
@@ -253,8 +272,9 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         usage="%(prog)s [--timeout SECONDS] scenario -- server-command [args ...]",
         description="Run a scenario of MCP tool calls against a stdio server and print the "
-        'transcript. A step can also run a local command ({"run": [argv]}, where {id} is '
-        'the id of the last tool result) or wait ({"wait": seconds}). Exit 0 when every '
+        'transcript. A step can also run a local command ({"run": [argv]}) or wait '
+        '({"wait": seconds}). In a command or a tool argument, {id} is the id of the last '
+        "tool result that had one and {first_id} of the first. Exit 0 when every "
         "call succeeds, 1 when a tool returns an error, 2 on a harness error.",
     )
     parser.add_argument("scenario", type=Path)
