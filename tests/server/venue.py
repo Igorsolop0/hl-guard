@@ -173,7 +173,8 @@ class Venue:
         self.fills_asked.append(body)
         start = body["startTime"]
         seen = self.fills[: len(self.fills) - self.fills_lag] if self.fills_lag else self.fills
-        rows = sorted((f for f in seen if f["time"] >= start), key=lambda f: f["time"])
+        recent = sorted(seen, key=lambda f: f["time"])[-10_000:]
+        rows = [f for f in recent if f["time"] >= start]
         rows = rows[: self.page_rows]
         return 200, json.dumps(rows).encode(), {}
 

@@ -464,8 +464,24 @@ class Writer:
         self._record(Kind.DECISION, payload | extra)
 
     def _reject(self, pid: str, rule: str, detail: str) -> Rejected:
+        if rule == Rule.LATCHED:
+            detail = self._latched_detail()
         self._decide(pid, Status.REJECTED, rule, detail)
         return Rejected(pid, rule, detail)
+
+    def _latched_detail(self) -> str:
+        """Name the latch record's own rule and detail: a loss trip or fills the
+        exchange never showed."""
+        latch = self.rt.risk().view(self._now(), self.rt.policy.cooldown_s).latch
+        why = (
+            ""
+            if latch is None
+            else f" by {latch.payload.get('rule')}: {latch.payload.get('detail')}"
+        )
+        return (
+            f"the account is latched{why}; only closes pass until an operator runs "
+            "hl-guard latch clear"
+        )
 
     def _failed(self, pid: str, text: str) -> Rejected:
         self._decide(pid, Status.FAILED, Check.EXCHANGE, text)

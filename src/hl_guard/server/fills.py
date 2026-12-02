@@ -7,9 +7,13 @@ fills are read.
 Each page of userFillsByTime read is recorded as a ``fills_read`` record with
 the time span it covered. An order's fills are known up to its read mark: the
 end of the last span that started at or before the mark while the order was
-outstanding. A span that starts at the edge of the 7-day window raises every
-older mark to its end. The next read starts at the lowest mark, so a read cut
-short by the /info budget goes on from where it stopped on the next call.
+outstanding. The next read starts at the lowest mark, however old, so a stop
+that fired while no server ran is found when the server comes back, and a
+read cut short by the /info budget goes on from where it stopped on the next
+call. The exchange serves only the FILLS_HISTORY_MAX most recent fills of an
+account; that is the only limit on how far back a read reaches. (Ledgers
+written before 0.2.0 hold spans with ``window`` true: such a span started at
+the edge of a 7-day window and raises every older mark to its end.)
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from hl_guard.server.tools_read import Runtime
 
 FILLS_PAGE_ROWS = FILLS_MAX
 FILLS_WINDOW_MS = 7 * DAY_MS
+FILLS_HISTORY_MAX = 10_000
 FILLS_SLACK_MS = 60_000
 FILLS_LAG_BEHIND_STATUS_MS = 300_000
 EXCHANGE_RULE = "exchange"
@@ -257,14 +262,12 @@ class FillBook:
         if not need:
             return
         now = self.rt.now_ms()
-        floor = now - FILLS_WINDOW_MS
-        start = min(o.read_from_ms for o in need.values())
-        resumed = self._read_page(max(start, floor), window=start < floor)
+        resumed: int | None = min(o.read_from_ms for o in need.values())
         while resumed is not None:
-            resumed = self._read_page(resumed, window=False)
+            resumed = self._read_page(resumed)
         self._settle_missing(now, need)
 
-    def _read_page(self, start: int, *, window: bool) -> int | None:
+    def _read_page(self, start: int) -> int | None:
         outstanding = self.fold().outstanding
         page = self._page(start)
         for f in sorted(page, key=lambda f: (f.time_ms, f.tid)):
@@ -275,7 +278,7 @@ class FillBook:
         if more and through <= start:
             raise FillsUnread(f"{len(page)} fills share the time {start} ms")
         if through > start:
-            span = {"from_ms": start, "through_ms": through, "window": window}
+            span = {"from_ms": start, "through_ms": through, "window": False}
             self.rt.ledger.append(Kind.FILLS_READ, span)
         return through if more else None
 
@@ -303,6 +306,9 @@ class FillBook:
         self.rt.ledger.append(Kind.FILL, fill)
 
     def _settle_missing(self, now_ms: int, need: Mapping[int, _Outstanding]) -> None:
+        """A read that reached back to each order and still lacks its fills gives
+        up an order that left the book over FILLS_LAG_BEHIND_STATUS_MS ago and
+        was placed over FILLS_WINDOW_MS ago; a younger one is read again."""
         old = [
             (oid, o)
             for oid, o in self.fold().outstanding.items()
@@ -311,13 +317,17 @@ class FillBook:
             and o.left_ms < now_ms - FILLS_LAG_BEHIND_STATUS_MS
             and o.placed_ms < now_ms - FILLS_WINDOW_MS
         ]
+        cap = f" (the exchange serves only the {FILLS_HISTORY_MAX} most recent fills)"
         for oid, o in old:
-            detail = f"{o.missing} of order {oid} never showed in the fills"
+            since = f"never showed in the fills since it was placed{cap}"
+            detail = f"{o.missing} of order {oid} {since}"
             extra = {"child": o.child} if o.child else {}
             self._decide(
                 o.id, Status.CANCELLED, FILLS_MISSING, detail, oid=oid, settled=True, **extra
             )
             self.rt.ledger.append(Kind.ERROR, {"id": o.id, "detail": detail})
         if old:
-            detail = f"{len(old)} orders have fills the exchange never showed; check the account"
+            detail = (
+                f"{len(old)} orders have fills the exchange never showed{cap}; check the account"
+            )
             self.rt.ledger.append(Kind.LATCH, {"rule": FILLS_MISSING, "detail": detail})

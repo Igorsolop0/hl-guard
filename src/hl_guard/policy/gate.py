@@ -118,8 +118,7 @@ def _blocks_new_risk(
     if account.latched:
         return Rejected(
             Rule.LATCHED,
-            "the account is latched after a daily-loss or loss-streak trip; "
-            "only closes pass until an operator runs hl-guard latch clear",
+            "the account is latched; only closes pass until an operator runs hl-guard latch clear",
         )
     latch = trip(policy, account)
     if latch is not None:

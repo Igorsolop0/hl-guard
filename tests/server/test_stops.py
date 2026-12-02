@@ -12,7 +12,9 @@ from typing import Any
 import pytest
 
 from hl_guard.ledger.ledger import Kind
+from hl_guard.server import fills as fills_module
 from hl_guard.server import tools_write
+from hl_guard.server.config import load_config
 from hl_guard.server.snapshot import fold_ledger
 from hl_guard.server.tools_write import Writer
 from server.conftest import Clock
@@ -183,6 +185,81 @@ def test_a_stop_that_fired_books_its_fill_into_the_loss_streak(
     rs = records(never)
     view = fold_ledger(rs, rs[-1].ts_ms, 3600)
     assert view.loss_streak == 1 and view.realized_pnl_today_usd < 0
+
+
+TWELVE_DAYS_S = 12 * 86_400
+
+
+def _fired_while_off(never: Path, venue: Venue, clock: Clock) -> int:
+    run(never, ("propose_order", BTC))
+    venue.move("BTC", 79990)
+    (fired,) = venue.trigger("BTC")
+    venue.move("BTC", 81171)
+    clock.advance(TWELVE_DAYS_S)
+    return fired
+
+
+def test_a_stop_that_fired_over_7_days_ago_while_off_is_booked_without_a_latch(
+    never: Path, venue: Venue, clock: Clock
+) -> None:
+    fired = _fired_while_off(never, venue, clock)
+
+    ((_, first),) = run(never, ("propose_order", BTC))
+    clock.advance(fills_module.FILLS_LAG_BEHIND_STATUS_MS / 1000 + 60)
+    ((_, second),) = run(never, ("propose_order", BTC))
+
+    fills = [r.payload for r in records(never) if r.kind is Kind.FILL]
+    assert [f["oid"] for f in fills if f["side"] == "sell"] == [fired]
+    assert [r for r in records(never) if r.kind is Kind.LATCH] == []
+    assert first.get("rule") != "latched" and second.get("rule") != "latched"
+    rs = records(never)
+    assert fold_ledger(rs, rs[-1].ts_ms, 3600).loss_streak == 1
+
+
+def test_a_stop_fill_the_exchange_never_shows_still_latches_by_fills_missing(
+    never: Path, venue: Venue, clock: Clock
+) -> None:
+    fired = _fired_while_off(never, venue, clock)
+    venue.fills[:] = [f for f in venue.fills if f["oid"] != fired]
+
+    run(never, ("propose_order", BTC))
+    clock.advance(fills_module.FILLS_LAG_BEHIND_STATUS_MS / 1000 + 60)
+    ((_, out),) = run(never, ("propose_order", BTC))
+
+    assert [r.payload["rule"] for r in records(never) if r.kind is Kind.LATCH] == ["fills_missing"]
+    assert out["rule"] == "latched"
+    assert out["detail"] == (
+        "the account is latched by fills_missing: 1 orders have fills the exchange never "
+        "showed (the exchange serves only the 10000 most recent fills); check the account; "
+        "only closes pass until an operator runs hl-guard latch clear"
+    )
+
+
+def _entry_past_the_budget(never: Path, clock: Clock) -> dict[str, Any]:
+    for _ in range(5):
+        ((_, out),) = run(never, ("propose_order", BTC))
+        if out.get("error") != "rate_limited":
+            return dict(out)
+        load_config(never).budget_path.unlink(missing_ok=True)
+    raise AssertionError(out)
+
+
+def test_a_stop_fill_past_the_exchanges_fill_history_latches_and_names_the_limit(
+    never: Path, venue: Venue, clock: Clock
+) -> None:
+    fired = _fired_while_off(never, venue, clock)
+    mine = next(f for f in venue.fills if f["oid"] == fired)
+    venue.fills += [
+        {**mine, "oid": 1, "tid": 900_000 + i, "time": mine["time"] + 1 + i} for i in range(10_000)
+    ]
+
+    _entry_past_the_budget(never, clock)
+    clock.advance(fills_module.FILLS_LAG_BEHIND_STATUS_MS / 1000 + 60)
+    out = _entry_past_the_budget(never, clock)
+
+    assert out["rule"] == "latched"
+    assert "the exchange serves only the 10000 most recent fills" in out["detail"]
+    assert [f for f in records(never) if f.kind is Kind.FILL and f.payload["oid"] == fired] == []
 
 
 def _entry_id(config: Path) -> str:

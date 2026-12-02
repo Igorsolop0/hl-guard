@@ -73,9 +73,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ledger.add_argument("action", choices=["verify", "repair", "show"])
     ledger.add_argument("path", type=Path)
     ledger.add_argument("--last", type=_positive_int, default=20, help="show: number of records")
-    latch = commands.add_parser(
-        "latch", help="operator only: clear a daily-loss or loss-streak latch (never over MCP)"
-    )
+    latch = commands.add_parser("latch", help="operator only: clear a latch (never over MCP)")
     latch.add_argument("action", choices=["clear"])
     latch.add_argument("ledger", type=Path)
     serve = commands.add_parser("serve", help="serve the read and guarded write tools over MCP")

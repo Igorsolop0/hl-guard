@@ -141,7 +141,7 @@ def _entry_in_a_fresh_minute(config: Path) -> dict[str, Any]:
     return out
 
 
-@pytest.mark.parametrize("others", [2500, 9999])
+@pytest.mark.parametrize("others", [2500, 9998])
 @pytest.mark.parametrize("per_min", [FLOOR, 300, 600])
 def test_fills_beyond_a_minutes_budget_are_read_on_over_the_next_minutes(
     tmp_path: Path, durable: None, venue: Venue, clock: Clock, per_min: int, others: int
@@ -351,7 +351,9 @@ def test_an_entry_is_evaluated_after_the_catch_up_and_each_own_fill_is_booked_on
         size = next(o["s"] for o in venue.resting() if o["oid"] == oid)
         venue.fill_resting(oid, rng.choice([None, str(Decimal(size) / 2)]))
         clock.advance(rng.randint(1, 600))
-    others = rng.choice([0, rng.randint(1, 9999), 9999])
+    # The exchange serves only the 10000 most recent fills; 9995 leaves room for
+    # the own fills.
+    others = rng.choice([0, rng.randint(1, 9995), 9995])
     if venue.fills and others:
         _others(venue, others, venue.fills[-1]["time"] + 1)
     clock.advance(others / 100 + 60)
@@ -411,13 +413,14 @@ def test_an_order_whose_fills_never_show_is_given_up_with_a_latch(
 
     ((_, first),) = session(config, ("propose_order", ETH))
     reads = len(venue.fills_asked)
-    window_start = records(config)[-1].ts_ms - fills_module.FILLS_WINDOW_MS
-    assert venue.fills_asked[-1]["startTime"] >= window_start - 60_000
+    placed = next(r.ts_ms for r in records(config) if r.kind is Kind.ORDER)
+    assert placed - 60_000 <= venue.fills_asked[-1]["startTime"] <= placed
     ((_, second),) = session(config, ("propose_order", ETH))
 
     kinds = [r.kind for r in records(config)]
     assert Kind.LATCH in kinds and Kind.ERROR in kinds
     assert first["rule"] == "latched" and second["rule"] == "latched"
+    assert second["detail"].startswith("the account is latched by fills_missing: 1 orders have")
     assert len(venue.fills_asked) == reads
 
 

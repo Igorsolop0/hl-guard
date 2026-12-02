@@ -81,7 +81,20 @@ hl-guard placed. A stop or a close that you place in the Hyperliquid app
 does not count toward them. Its loss still counts through the drop of the
 account value, but it never adds to the loss streak.
 
-Only you can clear the latch, with a command that no tool can run:
+hl-guard also latches with the rule `fills_missing` when an order it placed
+left the book filled, but its fills never show on the exchange. hl-guard
+reads the fills back to the time it placed the order, so a stop that fired
+while no server ran is found and counted when the server comes back. It
+latches only when an order placed over 7 days ago, which left the book over
+5 minutes ago, still has no fills after that read. The exchange serves only
+the 10000 most recent fills of an account, so an account with more fills
+since the order can latch this way too. The latch keeps the loss limits
+honest: hl-guard cannot count a loss it cannot see.
+
+A rejected entry names the rule and the detail of the latch record.
+
+Only you can clear the latch, either kind, with a command that no tool can
+run:
 
 <!-- docs-test: skip needs-ledger -->
 ```sh

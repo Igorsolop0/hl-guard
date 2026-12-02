@@ -54,6 +54,16 @@
   the stops stay. `halt` keeps HALT set, lists the coin under `refused` and
   `unfinished`, and keeps its stops.
 
+### Fixed
+
+- A stop that fired while no server ran, more than 7 days before the server
+  came back, latched the account with `fills_missing` and its loss never
+  counted. hl-guard now reads the fills back to the time it placed the
+  order, up to the 10000 most recent fills the exchange serves, and counts
+  the fill into the daily loss and the loss streak.
+- A rejection while latched named a daily-loss or loss-streak trip for any
+  latch. It now names the latch record's own rule and detail.
+
 ### Known limits
 
 - On testnet, a close of some coins was refused with "Price too far from
