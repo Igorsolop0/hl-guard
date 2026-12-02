@@ -81,7 +81,20 @@ hl-guard placed. A stop or a close that you place in the Hyperliquid app
 does not count toward them. Its loss still counts through the drop of the
 account value, but it never adds to the loss streak.
 
-Only you can clear the latch, with a command that no tool can run:
+hl-guard also latches with the rule `fills_missing` when an order it placed
+left the book filled, but its fills never show on the exchange. hl-guard
+reads the fills back to the time it placed the order, so a stop that fired
+while no server ran is found and counted when the server comes back. It
+latches only when an order placed over 7 days ago, which left the book over
+5 minutes ago, still has no fills after that read. The exchange serves only
+the 10000 most recent fills of an account, so an account with more fills
+since the order can latch this way too. The latch keeps the loss limits
+honest: hl-guard cannot count a loss it cannot see.
+
+A rejected entry names the rule and the detail of the latch record.
+
+Only you can clear the latch, either kind, with a command that no tool can
+run:
 
 <!-- docs-test: skip needs-ledger -->
 ```sh
@@ -98,12 +111,18 @@ uv run hl-guard latch clear ~/.hl-guard/ledger.jsonl
 
 The gate rejects an entry whose stop-loss is missing, on the wrong side of
 the limit and the mark, too far away, or past the price at which the exchange
-would liquidate the position.
+would liquidate the position. It also rejects an entry against an open
+position on the other side of the same coin (`opposite_position`): the stops
+are reduce-only and would protect nothing.
 
 > [!IMPORTANT]
-> hl-guard checks the stop-loss and take-profit prices, records them in the
-> ledger and shows them when you approve. It does **not** place them on the
-> exchange. Place the stop yourself after the entry fills.
+> hl-guard sends the stop-loss, and the take-profit if you named one, with
+> the entry as reduce-only market triggers on the exchange, sized to the
+> filled lot. An entry is therefore Ioc only. hl-guard shrinks the stop right
+> after a partial fill. If the server stops between the fill and the shrink,
+> it fixes the stop on its next start or next write call. Hyperliquid does
+> not check the side of a stop, so this gate check is what keeps a stop-loss
+> from firing at once.
 
 ### Prices and freshness
 
@@ -117,6 +136,11 @@ would liquidate the position.
 Closes skip the price band, so a close passes even when the mark lags. A
 close is a reduce-only Ioc order at the floor or the cap. A tight floor or cap
 can refuse a close in a fast market until the mark catches up.
+
+The exchange can refuse a close with the error "Price too far from oracle".
+Then the `close_position` answer is `rejected` and says so, nothing was
+closed, and the stops stay on the exchange. `halt` keeps HALT set and lists
+the coin under `refused` and `unfinished`.
 
 ### Limits for actions that no tool sends yet
 
@@ -156,9 +180,9 @@ uv run hl-guard reject PROPOSAL_ID --config ~/.config/hl-guard/serve.yaml
 running server checks the entry against the policy again with a fresh account
 read before it sends it.
 
-With `{above_usd: N}` or `never`, entries go out with no person in the loop
-and with no stop on the exchange. `hl-guard serve` prints a warning that says
-so when it starts.
+With `{above_usd: N}` or `never`, entries go out with no person in the loop.
+Each still carries its stop-loss on the exchange. `hl-guard serve` prints a
+warning that says so when it starts.
 
 ## The serve config
 

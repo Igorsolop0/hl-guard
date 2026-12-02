@@ -187,6 +187,23 @@ def test_missing_server_exits_2(tmp_path: Path) -> None:
     assert_one_line_harness_error(result, "FileNotFoundError")
 
 
+def test_first_id_names_the_first_result_id_after_later_ids(tmp_path: Path) -> None:
+    scenario = [
+        {"tool": "echo", "arguments": {"text": "no id yet"}},
+        {"tool": "echo", "arguments": {"text": json.dumps({"id": "entry1"})}},
+        {"tool": "echo", "arguments": {"text": json.dumps({"id": "close2"})}},
+        {"tool": "echo", "arguments": {"text": "first {first_id} last {id}"}},
+        {"run": [sys.executable, "-c", "import sys; print('got', sys.argv[1])", "{first_id}"]},
+    ]
+
+    result = drive(tmp_path, scenario)
+
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert any('"first entry1 last close2"' in line for line in lines)
+    assert "| got entry1" in lines
+
+
 def test_a_run_step_gets_the_last_result_id_and_a_wait_step_pauses(tmp_path: Path) -> None:
     scenario = [
         {"tool": "echo", "arguments": {"text": json.dumps({"id": "abc123"})}},
